@@ -32,6 +32,7 @@ BODY
 
 FORM = """<form method="post" action="/quick">
 <label>Your name</label><input name="name" maxlength="80">
+<label>Phone number</label><input name="phone" type="tel" maxlength="30">
 <label>Equipment type and model *</label><input name="equipment" required maxlength="120" placeholder="Projector, Epson 5050UB">
 <label>Issue *</label><textarea name="issue" required maxlength="500"></textarea>
 <div class="hp"><input name="website" tabindex="-1" autocomplete="off"></div>
@@ -68,7 +69,7 @@ def quick():
         return PAGE.replace("BODY", '<div class="msg">Thank you.</div>')
     def g(k, n):
         return f.get(k, "").strip()[:n]
-    text = ("Quick request\n" + "Name: " + g("name", 80) + "\nEquipment: " + g("equipment", 120) +
+    text = ("Quick request\n" + "Name: " + g("name", 80) + "\nPhone: " + g("phone", 30) + "\nEquipment: " + g("equipment", 120) +
             "\nIssue: " + g("issue", 500))
     print(text)
     send_sms(FORWARD_TO, text)
