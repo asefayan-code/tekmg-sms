@@ -162,9 +162,8 @@ def twiml(msg=None, to=None):
 def tag_lead(text, contact):
     """If the lead gave a phone number, give them a #N like a texting customer so
     the owner can reply from his cell and the reply goes to that number."""
-    d = re.sub(r"\D", "", contact or "")
-    if "@" in (contact or "") and len(d) < 10:
-        return text
+    m = re.search(r"(?<![\w@.])(?:\+?1[\s.-]*)?\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4}(?!\d)", contact or "")
+    d = re.sub(r"\D", "", m.group(0)) if m else ""
     if len(d) == 11 and d.startswith("1"):
         d = d[1:]
     if len(d) != 10:
