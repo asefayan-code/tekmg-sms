@@ -1,5 +1,10 @@
 import os
+import re
+import json
+import hmac
+import hashlib
 import base64
+import threading
 import urllib.parse
 import urllib.request
 from html import escape as h
@@ -76,13 +81,100 @@ def quick():
     return PAGE.replace("BODY", '<div class="msg">Thank you. We received your request and will contact you soon.</div>')
 
 
+# ---- two-way relay -------------------------------------------------------
+# Customers text the business number; each text is forwarded to FORWARD_TO (the
+# owner's cell) as "#N From +1...: message". The owner replies from that cell
+# ("#N your message", or just the message to answer the latest customer) and the
+# service sends it to that customer from the business number.
+STATE_FILE = os.environ.get("RELAY_STATE_FILE", "/tmp/sms_relay_state.json")
+MAX_CONTACTS = 50
+_lock = threading.Lock()
+
+
+def digits(num):
+    return re.sub(r"\D", "", num or "")[-10:]
+
+
+def load_state():
+    try:
+        with open(STATE_FILE, encoding="utf-8") as f:
+            st = json.load(f)
+        return {"next": int(st.get("next", 1)), "last": st.get("last"), "contacts": dict(st.get("contacts", {}))}
+    except Exception:
+        return {"next": 1, "last": None, "contacts": {}}
+
+
+def save_state(st):
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f)
+    os.replace(tmp, STATE_FILE)
+
+
+def contact_id(st, number):
+    """Same customer keeps the same #N; new customers get the next number."""
+    for cid, num in st["contacts"].items():
+        if num == number:
+            return cid
+    cid = str(st["next"])
+    st["next"] = st["next"] % 99 + 1
+    st["contacts"][cid] = number
+    while len(st["contacts"]) > MAX_CONTACTS:
+        st["contacts"].pop(next(iter(st["contacts"])))
+    return cid
+
+
+def valid_twilio_signature():
+    """True only if Twilio signed this request. Needed before we act on a
+    message that claims to come from the owner's cell."""
+    if not TW_TOKEN:
+        return False
+    url = os.environ.get("PUBLIC_URL", "").rstrip("/") + "/sms/inbound" if os.environ.get("PUBLIC_URL") else \
+        request.url.replace("http://", "https://", 1)
+    data = url + "".join(k + request.form[k] for k in sorted(request.form))
+    digest = hmac.new(TW_TOKEN.encode(), data.encode(), hashlib.sha1).digest()
+    expected = base64.b64encode(digest).decode()
+    return hmac.compare_digest(expected, request.headers.get("X-Twilio-Signature", ""))
+
+
+def twiml(msg=None, to=None):
+    if not msg:
+        body = ""
+    else:
+        body = "<Message" + (' to="' + escape(to) + '"' if to else "") + ">" + escape(msg) + "</Message>"
+    return Response('<?xml version="1.0" encoding="UTF-8"?><Response>' + body + "</Response>", mimetype="text/xml")
+
+
 @app.route("/sms/inbound", methods=["POST"])
 def inbound():
     sender = request.form.get("From", "unknown")
-    body = request.form.get("Body", "")
-    msg = escape("From " + sender + ": " + body)
+    body = request.form.get("Body", "").strip()
+
+    # Message from the owner's cell: relay it to a customer.
+    if FORWARD_TO and digits(sender) == digits(FORWARD_TO):
+        if not valid_twilio_signature():
+            return Response("forbidden", status=403)
+        m = re.match(r"^#(\d{1,2})\s+(.+)$", body, re.S)
+        with _lock:
+            st = load_state()
+            if m:
+                cid, text = m.group(1), m.group(2).strip()
+            else:
+                cid, text = st["last"], body
+            number = st["contacts"].get(cid) if cid else None
+        if not number:
+            return twiml("No customer to reply to yet. Start your reply with the # number from the customer's text, for example: #3 Thanks!", FORWARD_TO)
+        if not text:
+            return twiml("Empty reply not sent.", FORWARD_TO)
+        ok = send_sms(number, text)
+        return twiml(("Sent to #" + cid + " " + number) if ok else ("FAILED to send to #" + cid + " " + number), FORWARD_TO)
+
+    # Message from a customer: number them and forward to the owner's cell.
     if FORWARD_TO:
-        xml = '<?xml version="1.0" encoding="UTF-8"?><Response><Message to="' + FORWARD_TO + '">' + msg + "</Message></Response>"
-    else:
-        xml = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>'
-    return Response(xml, mimetype="text/xml")
+        with _lock:
+            st = load_state()
+            cid = contact_id(st, sender)
+            st["last"] = cid
+            save_state(st)
+        return twiml("#" + cid + " From " + sender + ": " + body, FORWARD_TO)
+    return twiml()
