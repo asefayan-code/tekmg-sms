@@ -77,7 +77,7 @@ def quick():
     text = ("Quick request\n" + "Name: " + g("name", 80) + "\nPhone: " + g("phone", 30) + "\nEquipment: " + g("equipment", 120) +
             "\nIssue: " + g("issue", 500))
     print(text)
-    send_sms(FORWARD_TO, text)
+    send_sms(FORWARD_TO, tag_lead(text, g("phone", 30)))
     return PAGE.replace("BODY", '<div class="msg">Thank you. We received your request and will contact you soon.</div>')
 
 
@@ -90,6 +90,8 @@ def notify():
     text = ((request.get_json(silent=True) or {}).get("text") or "").strip()[:900]
     if not text:
         return Response("empty", status=400)
+    m = re.search(r"^Contact:\s*(.+)$", text, re.M)
+    text = tag_lead(text, m.group(1) if m else "")
     return Response("ok" if send_sms(FORWARD_TO, text) else "failed", status=200 if FORWARD_TO else 500)
 
 
@@ -155,6 +157,25 @@ def twiml(msg=None, to=None):
     else:
         body = "<Message" + (' to="' + escape(to) + '"' if to else "") + ">" + escape(msg) + "</Message>"
     return Response('<?xml version="1.0" encoding="UTF-8"?><Response>' + body + "</Response>", mimetype="text/xml")
+
+
+def tag_lead(text, contact):
+    """If the lead gave a phone number, give them a #N like a texting customer so
+    the owner can reply from his cell and the reply goes to that number."""
+    d = re.sub(r"\D", "", contact or "")
+    if "@" in (contact or "") and len(d) < 10:
+        return text
+    if len(d) == 11 and d.startswith("1"):
+        d = d[1:]
+    if len(d) != 10:
+        return text
+    number = "+1" + d
+    with _lock:
+        st = load_state()
+        cid = contact_id(st, number)
+        st["last"] = cid
+        save_state(st)
+    return "#" + cid + " " + text + "\n(Reply with #" + cid + " or just reply to text " + number + ")"
 
 
 @app.route("/sms/inbound", methods=["POST"])
