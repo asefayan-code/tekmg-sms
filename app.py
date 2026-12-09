@@ -81,6 +81,18 @@ def quick():
     return PAGE.replace("BODY", '<div class="msg">Thank you. We received your request and will contact you soon.</div>')
 
 
+@app.route("/notify", methods=["POST"])
+def notify():
+    """Lets the tekmg site text the owner's cell (e.g. quick estimate requests with the issue)."""
+    key = os.environ.get("NOTIFY_KEY", "")
+    if not key or not hmac.compare_digest(key, request.headers.get("X-Notify-Key", "")):
+        return Response("forbidden", status=403)
+    text = ((request.get_json(silent=True) or {}).get("text") or "").strip()[:900]
+    if not text:
+        return Response("empty", status=400)
+    return Response("ok" if send_sms(FORWARD_TO, text) else "failed", status=200 if FORWARD_TO else 500)
+
+
 # ---- two-way relay -------------------------------------------------------
 # Customers text the business number; each text is forwarded to FORWARD_TO (the
 # owner's cell) as "#N From +1...: message". The owner replies from that cell
